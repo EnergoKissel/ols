@@ -322,3 +322,84 @@ ast_prepare_rename_struct_field_bit_set :: proc(t: ^testing.T) {
 	range := common.Range{start = {line = 8, character = 17}, end = {line = 8, character = 20}}
 	test.expect_prepare_rename_range(t, &source, range)
 }
+
+@(test)
+rename_proc :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+		upd{*}ate :: proc() {}
+
+		main :: proc() {
+			update()
+		}
+		`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "heal", 2)
+}
+
+@(test)
+rename_accepts_valid_names :: proc(t: ^testing.T) {
+	// Builtins are ordinary identifiers in Odin, and `procs` only starts with a keyword
+	for name in ([]string{"_heal", "heal2", "größe", "procs", "int", "len"}) {
+		source := test.Source {
+			main = `package test
+
+			upd{*}ate :: proc() {}
+			`,
+		}
+
+		test.expect_rename_edit_count(t, &source, name, 1)
+	}
+}
+
+@(test)
+rename_refuses_keywords :: proc(t: ^testing.T) {
+	for name in ([]string{"proc", "in", "or_else", "context", "matrix", "asm"}) {
+		source := test.Source {
+			main = `package test
+
+			upd{*}ate :: proc() {}
+			`,
+		}
+
+		test.expect_rename_refused(t, &source, name, fmt.tprintf("cannot rename to %q: it is an Odin keyword", name))
+	}
+}
+
+@(test)
+rename_refuses_invalid_identifiers :: proc(t: ^testing.T) {
+	for name in ([]string{"", " ", "1heal", "heal me", " heal", "heal\n", "heal-me", "foo.heal", "#heal", "$T", "\"heal\"", "heal//"}) {
+		source := test.Source {
+			main = `package test
+
+			upd{*}ate :: proc() {}
+			`,
+		}
+
+		test.expect_rename_refused(
+			t,
+			&source,
+			name,
+			fmt.tprintf("cannot rename to %q: it is not a valid Odin identifier", name),
+		)
+	}
+}
+
+@(test)
+rename_refuses_blank_identifier :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+		upd{*}ate :: proc() {}
+		`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"_",
+		"cannot rename to \"_\": the blank identifier cannot be referenced",
+	)
+}

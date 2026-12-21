@@ -2,13 +2,50 @@ package server
 
 import "base:runtime"
 
+import "core:fmt"
 import "core:log"
 import "core:odin/ast"
+import "core:odin/tokenizer"
 import "core:strings"
 
 import "src:common"
 
-get_rename :: proc(document: ^Document, new_text: string, position: common.Position) -> (WorkspaceEdit, bool) {
+// `_` is rejected as well: it declares nothing, so every reference to the renamed symbol would stop compiling.
+// Builtin names such as `int` or `len` are not reserved in Odin and stay allowed.
+check_rename_name :: proc(name: string) -> (refusal: string, ok: bool) {
+	if name == "_" {
+		return "cannot rename to \"_\": the blank identifier cannot be referenced", false
+	}
+
+	t: tokenizer.Tokenizer
+	tokenizer.init(&t, name, "", common.parser_warning_handler)
+	token := tokenizer.scan(&t)
+
+	if token.text == name && tokenizer.is_keyword(token.kind) {
+		return fmt.tprintf("cannot rename to %q: it is an Odin keyword", name), false
+	}
+	if token.text != name || token.kind != .Ident {
+		return fmt.tprintf("cannot rename to %q: it is not a valid Odin identifier", name), false
+	}
+
+	return "", true
+}
+
+// When the rename is refused, `refusal` holds the message to show to the user
+get_rename :: proc(
+	document: ^Document,
+	new_text: string,
+	position: common.Position,
+) -> (
+	workspace: WorkspaceEdit,
+	refusal: string,
+	ok: bool,
+) {
+	refusal, ok = check_rename_name(new_text)
+	if !ok {
+		return
+	}
+
 	locations: []common.Location
 	found := false
 	if common.config.enable_compiler_semantics {
@@ -27,7 +64,7 @@ get_rename :: proc(document: ^Document, new_text: string, position: common.Posit
 		position_context, ok := get_document_position_context(document, position, .Hover)
 		if !ok {
 			log.warn("Failed to get position context")
-			return {}, false
+			return {}, "", false
 		}
 
 		ast_context.position_hint = position_context.hint
@@ -55,15 +92,13 @@ get_rename :: proc(document: ^Document, new_text: string, position: common.Posit
 		append(edits, TextEdit{newText = new_text, range = location.range})
 	}
 
-	workspace: WorkspaceEdit
-
 	workspace.changes = make(map[string][]TextEdit, len(changes), context.temp_allocator)
 
 	for k, v in changes {
 		workspace.changes[k] = v[:]
 	}
 
-	return workspace, true
+	return workspace, "", true
 }
 
 

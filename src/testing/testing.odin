@@ -830,6 +830,43 @@ expect_prepare_rename_range :: proc(t: ^testing.T, src: ^Source, expect_range: c
 	}
 }
 
+expect_rename_edit_count :: proc(t: ^testing.T, src: ^Source, new_name: string, expect_count: int) {
+	spall.trace(#procedure)
+
+	cursor := source_remove_cursor(src)
+
+	setup(src)
+	defer teardown(src)
+
+	workspace_edit, refusal, ok := server.get_rename(src.document, new_name, cursor)
+	if !ok {
+		log.errorf("Expected rename to %q to succeed, but it was refused: %q", new_name, refusal)
+		return
+	}
+
+	count := 0
+	for _, edits in workspace_edit.changes {
+		for edit in edits {
+			testing.expect_value(t, edit.newText, new_name)
+		}
+		count += len(edits)
+	}
+	testing.expect_value(t, count, expect_count)
+}
+
+expect_rename_refused :: proc(t: ^testing.T, src: ^Source, new_name: string, expect_refusal: string) {
+	spall.trace(#procedure)
+
+	cursor := source_remove_cursor(src)
+
+	setup(src)
+	defer teardown(src)
+
+	workspace_edit, refusal, ok := server.get_rename(src.document, new_name, cursor)
+	testing.expect_value(t, ok, false)
+	testing.expect_value(t, refusal, expect_refusal)
+	testing.expect_value(t, len(workspace_edit.changes), 0)
+}
 
 expect_action :: proc(t: ^testing.T, src: ^Source, expect_action_names: []string, ctx: server.CodeActionContext = {}) {
 	spall.trace(#procedure)

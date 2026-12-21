@@ -1670,7 +1670,17 @@ request_rename :: proc(params: json.Value, id: RequestId, config: ^common.Config
 	}
 
 	workspace_edit: WorkspaceEdit
-	workspace_edit, ok = get_rename(document, rename_param.newName, rename_param.position)
+	refusal: string
+	workspace_edit, refusal, ok = get_rename(document, rename_param.newName, rename_param.position)
+
+	if refusal != "" {
+		response := make_response_message_error(
+			id = id,
+			error = ResponseError{code = .RequestFailed, message = refusal},
+		)
+		send_error(response, writer)
+		return .None
+	}
 
 	if !ok {
 		return .InternalError
