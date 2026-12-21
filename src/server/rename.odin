@@ -47,9 +47,13 @@ get_rename :: proc(
 	}
 
 	locations: []common.Location
+	declaration: common.Location
 	found := false
 	if common.config.enable_compiler_semantics {
 		locations, found = semantics_references(document, position, current_file_only = false, include_declaration = true)
+		if found {
+			declaration, _ = semantics_definition(document, position)
+		}
 	}
 	if !found {
 		ast_context := make_ast_context(
@@ -73,7 +77,18 @@ get_rename :: proc(
 		get_globals(document.ast, &ast_context)
 		get_locals(&ast_context, &position_context)
 
+		if symbol, _, ok := prepare_references(document, &ast_context, &position_context); ok {
+			declaration = {
+				uri   = symbol.uri,
+				range = symbol.range,
+			}
+		}
+
 		locations, _ = resolve_references(document, &ast_context, &position_context)
+	}
+
+	if conflict, has_conflict := find_rename_conflict(document, declaration, new_text); has_conflict {
+		return {}, rename_conflict_message(new_text, conflict), false
 	}
 
 	changes := make(map[string][dynamic]TextEdit, 0, context.temp_allocator)

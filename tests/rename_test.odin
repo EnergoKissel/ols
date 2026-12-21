@@ -403,3 +403,1068 @@ rename_refuses_blank_identifier :: proc(t: ^testing.T) {
 		"cannot rename to \"_\": the blank identifier cannot be referenced",
 	)
 }
+@(test)
+rename_refuses_package_proc :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+upd{*}ate :: proc() {}
+
+heal :: proc() {}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same package at test/main.odin:5:1",
+	)
+}
+
+@(test)
+rename_refuses_package_symbol_from_usage :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+update :: proc() {}
+
+heal := 1
+
+main :: proc() {
+	upd{*}ate()
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same package at test/main.odin:5:1",
+	)
+}
+
+@(test)
+rename_refuses_package_other_file :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+upd{*}ate :: proc() {}
+`,
+		files = {{"other.odin", `package test
+
+heal :: proc() {}
+`}},
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same package at test/other.odin:3:1",
+	)
+}
+
+@(test)
+rename_refuses_package_declared_in_other_file :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	upd{*}ate()
+}
+
+heal :: proc() {}
+`,
+		files = {{"other.odin", `package test
+
+update :: proc() {}
+`}},
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same package at test/main.odin:7:1",
+	)
+}
+
+@(test)
+rename_refuses_package_private :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+upd{*}ate :: proc() {}
+`,
+		files = {{"other.odin", `package test
+
+@(private)
+heal :: proc() {}
+`}},
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same package at test/other.odin:4:1",
+	)
+}
+
+@(test)
+rename_refuses_package_foreign_block :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+foreign import lib "system:c"
+
+upd{*}ate :: proc() {}
+
+foreign lib {
+	heal :: proc() ---
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same package at test/main.odin:8:2",
+	)
+}
+
+@(test)
+rename_refuses_imported_package_symbol :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+import "foo"
+
+main :: proc() {
+	foo.upd{*}ate()
+}
+`,
+		packages = {{pkg = "foo", source = `package foo
+
+update :: proc() {}
+
+heal :: proc() {}
+`}},
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same package at test/foo/package.odin:5:1",
+	)
+}
+
+@(test)
+rename_accepts_name_of_imported_package_symbol :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+import "foo"
+
+upd{*}ate :: proc() {
+	foo.heal()
+}
+`,
+		packages = {{pkg = "foo", source = `package foo
+
+heal :: proc() {}
+`}},
+	}
+
+	test.expect_rename_edit_count(t, &source, "heal", 1)
+}
+
+@(test)
+rename_refuses_file_private :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+@(private = "file")
+upd{*}ate :: proc() {}
+
+@(private = "file")
+heal :: proc() {}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"heal",
+		"cannot rename to \"heal\": the name is already declared in the same file at test/main.odin:7:1",
+	)
+}
+
+@(test)
+rename_accepts_file_private_to_package_name :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+@(private = "file")
+upd{*}ate :: proc() {}
+`,
+		files = {{"other.odin", `package test
+
+heal :: proc() {}
+`}},
+	}
+
+	test.expect_rename_edit_count(t, &source, "heal", 1)
+}
+
+@(test)
+rename_accepts_package_to_file_private_name_in_other_file :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+upd{*}ate :: proc() {}
+`,
+		files = {{"other.odin", `package test
+
+@(private = "file")
+heal :: proc() {}
+`}},
+	}
+
+	test.expect_rename_edit_count(t, &source, "heal", 1)
+}
+
+@(test)
+rename_accepts_package_same_name :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+upd{*}ate :: proc() {}
+
+main :: proc() {
+	update()
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "update", 2)
+}
+
+@(test)
+rename_accepts_package_to_local_name_elsewhere :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+upd{*}ate :: proc() {}
+
+main :: proc() {
+	heal := 1
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "heal", 1)
+}
+
+@(test)
+rename_refuses_local :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	fo{*}o := 1
+	bar := foo
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:5:2",
+	)
+}
+
+@(test)
+rename_refuses_local_from_usage :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	bar := 1
+	foo := 2
+	baz := fo{*}o
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:4:2",
+	)
+}
+
+@(test)
+rename_refuses_local_later_constant :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	fo{*}o := 1
+	bar :: 2
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:5:2",
+	)
+}
+
+@(test)
+rename_refuses_local_in_when :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	fo{*}o := 1
+	when true {
+		bar := 2
+	}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:6:3",
+	)
+}
+
+@(test)
+rename_accepts_local_in_other_when_branch :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	when true {
+		fo{*}o := 1
+	} else when false {
+		bar := 2
+	} else {
+		bar := 3
+	}
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_accepts_local_nested_block :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	fo{*}o := 1
+	{
+		bar := 2
+	}
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_accepts_local_outer_block :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	bar := 2
+	{
+		fo{*}o := 1
+	}
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_accepts_local_to_package_name :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+bar :: 1
+
+main :: proc() {
+	fo{*}o := 1
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_accepts_local_same_name :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	fo{*}o := 1
+	bar := foo
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "foo", 2)
+}
+
+@(test)
+rename_refuses_local_in_case :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	switch 1 {
+	case 1:
+		fo{*}o := 1
+		bar := 2
+	}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:7:3",
+	)
+}
+
+@(test)
+rename_accepts_local_in_other_case :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	switch 1 {
+	case 1:
+		fo{*}o := 1
+	case 2:
+		bar := 2
+	}
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_refuses_type_switch_variable :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	value: any
+	switch fo{*}o in value {
+	case int:
+		bar := 1
+	}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:7:3",
+	)
+}
+
+@(test)
+rename_refuses_local_to_type_switch_variable :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	value: any
+	switch bar in value {
+	case int:
+		fo{*}o := 1
+	}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:5:9",
+	)
+}
+
+@(test)
+rename_refuses_range_variable :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	values: []int
+	for fo{*}o, bar in values {}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:5:11",
+	)
+}
+
+@(test)
+rename_accepts_range_variable_to_body_local :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	for fo{*}o in 0 ..< 2 {
+		bar := 1
+	}
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_refuses_for_init :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	for fo{*}o, bar := 1, 2; foo < bar; foo += 1 {}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:4:11",
+	)
+}
+
+@(test)
+rename_refuses_if_init :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	if fo{*}o, bar := 1, 2; foo < bar {}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:4:10",
+	)
+}
+
+@(test)
+rename_refuses_switch_init :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	switch fo{*}o, bar := 1, 2; foo {}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:4:14",
+	)
+}
+
+@(test)
+rename_refuses_parameter :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+update :: proc(fo{*}o: int, bar: int) {}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same procedure signature at test/main.odin:3:26",
+	)
+}
+
+@(test)
+rename_refuses_parameter_to_result :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+update :: proc(fo{*}o: int) -> (bar: int) {
+	return foo
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same procedure signature at test/main.odin:3:30",
+	)
+}
+
+@(test)
+rename_accepts_parameter_to_body_local :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+update :: proc(fo{*}o: int) {
+	bar := foo
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 2)
+}
+
+@(test)
+rename_refuses_label :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	fo{*}o: for {
+		break foo
+	}
+	bar: for {
+		break bar
+	}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same procedure at test/main.odin:7:2",
+	)
+}
+
+@(test)
+rename_refuses_nested_label :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	bar: for {
+		fo{*}o: for {
+			break foo
+		}
+	}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same procedure at test/main.odin:4:2",
+	)
+}
+
+@(test)
+rename_accepts_label_to_local :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	bar := 1
+	fo{*}o: for {
+		break foo
+	}
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 2)
+}
+
+@(test)
+rename_accepts_label_to_label_in_nested_proc :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	fo{*}o: for {
+		break foo
+	}
+	nested :: proc() {
+		bar: for {
+			break bar
+		}
+	}
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 2)
+}
+
+@(test)
+rename_refuses_struct_field :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: struct {
+	fo{*}o: int,
+	bar: int,
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same struct at test/main.odin:5:2",
+	)
+}
+
+@(test)
+rename_refuses_struct_field_from_usage :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: struct {
+	foo, bar: int,
+}
+
+main :: proc() {
+	value: Foo
+	value.fo{*}o = 1
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same struct at test/main.odin:4:7",
+	)
+}
+
+@(test)
+rename_refuses_local_struct_field :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	Foo :: struct {
+		fo{*}o: int,
+		bar: int,
+	}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same struct at test/main.odin:6:3",
+	)
+}
+
+@(test)
+rename_refuses_imported_struct_field :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+import "foo"
+
+main :: proc() {
+	value: foo.Foo
+	value.fo{*}o = 1
+}
+`,
+		packages = {{pkg = "foo", source = `package foo
+
+Foo :: struct {
+	foo, bar: int,
+}
+`}},
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same struct at test/foo/package.odin:4:7",
+	)
+}
+
+@(test)
+rename_accepts_struct_field_to_other_struct_field :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: struct {
+	fo{*}o: int,
+}
+
+Bar :: struct {
+	bar: int,
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_accepts_struct_field_to_package_name :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: struct {
+	fo{*}o: int,
+}
+
+bar :: 1
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "bar", 1)
+}
+
+@(test)
+rename_accepts_struct_field_same_name :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: struct {
+	fo{*}o: int,
+	bar: int,
+}
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "foo", 1)
+}
+
+@(test)
+rename_refuses_enum_member :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: enum {
+	A{*}a,
+	Bb,
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"Bb",
+		"cannot rename to \"Bb\": the name is already declared in the same enum at test/main.odin:5:2",
+	)
+}
+
+@(test)
+rename_refuses_enum_member_with_value :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: enum {
+	A{*}a = 1,
+	Bb = 2,
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"Bb",
+		"cannot rename to \"Bb\": the name is already declared in the same enum at test/main.odin:5:2",
+	)
+}
+
+@(test)
+rename_refuses_imported_enum_member :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+import "foo"
+
+main :: proc() {
+	value := foo.Foo.A{*}a
+}
+`,
+		packages = {{pkg = "foo", source = `package foo
+
+Foo :: enum {
+	Aa,
+	Bb,
+}
+`}},
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"Bb",
+		"cannot rename to \"Bb\": the name is already declared in the same enum at test/foo/package.odin:5:2",
+	)
+}
+
+@(test)
+rename_refuses_bit_field_member :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: bit_field u8 {
+	fo{*}o: u8 | 4,
+	bar: u8 | 4,
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same bit_field at test/main.odin:5:2",
+	)
+}
+
+@(test)
+rename_accepts_enum_member_to_package_name :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: enum {
+	A{*}a,
+}
+
+Bb :: 1
+`,
+	}
+
+	test.expect_rename_edit_count(t, &source, "Bb", 1)
+}
+
+@(test)
+rename_refuses_unroll_range_variable :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+main :: proc() {
+	values: [2]int
+	#unroll for fo{*}o, bar in values {}
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same scope at test/main.odin:5:19",
+	)
+}
+
+@(test)
+rename_refuses_struct_field_to_poly_parameter :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+Foo :: struct($T: typeid) {
+	fo{*}o: T,
+}
+`,
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"T",
+		"cannot rename to \"T\": the name is already declared in the same struct at test/main.odin:3:16",
+	)
+}
+
+@(test)
+rename_refuses_imported_bit_field_member :: proc(t: ^testing.T) {
+	source := test.Source {
+		main = `package test
+
+import "foo"
+
+main :: proc() {
+	value: foo.Foo
+	value.fo{*}o = 1
+}
+`,
+		packages = {{pkg = "foo", source = `package foo
+
+Foo :: bit_field u8 {
+	foo: u8 | 4,
+	bar: u8 | 4,
+}
+`}},
+	}
+
+	test.expect_rename_refused(
+		t,
+		&source,
+		"bar",
+		"cannot rename to \"bar\": the name is already declared in the same bit_field at test/foo/package.odin:5:2",
+	)
+}
