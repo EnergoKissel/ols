@@ -2115,6 +2115,8 @@ visit_struct_field_list :: proc(p: ^Printer, list: ^ast.Field_List, options := L
 	multiline_alignment_enabled := .Enforce_Newline in options && (align_field_types || align_declarations)
 
 	section_name_width := 0
+	// Widest type among the tagged fields of the section, used to align tags.
+	section_tag_type_width := 0
 	// section_end is exclusive. Reaching it starts the next alignment group.
 	section_end := 0
 
@@ -2128,6 +2130,7 @@ visit_struct_field_list :: proc(p: ^Printer, list: ^ast.Field_List, options := L
 		if multiline_alignment_enabled && i == section_end {
 			section_end = get_struct_field_alignment_section_end(p, list.list, i)
 			section_name_width = get_max_struct_field_name_width(list.list[i:section_end])
+			section_tag_type_width = get_max_struct_field_tagged_type_width(list.list[i:section_end])
 		}
 
 		// A field is neither a Decl nor a Stmt, so it reaches neither place that consults
@@ -2198,6 +2201,11 @@ visit_struct_field_list :: proc(p: ^Printer, list: ^ast.Field_List, options := L
 		}
 
 		if field.tag.text != "" {
+			if .Enforce_Newline in options && multiline_alignment_enabled && section_tag_type_width > 0 {
+				if type_width := get_struct_field_type_width(field); type_width > 0 {
+					document = cons(document, repeat_space(section_tag_type_width - type_width))
+				}
+			}
 			document = cons_with_nopl(document, text_token(p, field.tag))
 		}
 
@@ -2641,6 +2649,30 @@ get_max_struct_field_name_width :: proc(fields: []^ast.Field) -> int {
 	}
 
 	return longest_name
+}
+
+// The type's width as written in the source. get_node_length only knows simple nodes, while
+// field types are often compound (`[]string`, `map[K]V`). Multi-line types are not aligned.
+@(private)
+get_struct_field_type_width :: proc(field: ^ast.Field) -> int {
+	if field.type == nil || field.type.pos.line != field.type.end.line {
+		return 0
+	}
+
+	return field.type.end.offset - field.type.pos.offset
+}
+
+@(private)
+get_max_struct_field_tagged_type_width :: proc(fields: []^ast.Field) -> int {
+	longest_type := 0
+
+	for field in fields {
+		if field.tag.text != "" {
+			longest_type = max(longest_type, get_struct_field_type_width(field))
+		}
+	}
+
+	return longest_type
 }
 
 @(private)
