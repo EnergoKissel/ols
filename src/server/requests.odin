@@ -1229,6 +1229,7 @@ notification_did_open :: proc(
 	document := document_get(open_params.textDocument.uri)
 	if document != nil {
 		document.version = open_params.textDocument.version
+		forget_published_diagnostics(common.create_uri(document.fullpath, context.temp_allocator).uri)
 	}
 
 	if document != nil && config.enable_compiler_semantics {
@@ -1366,14 +1367,17 @@ notification_did_save :: proc(
 
 	// NOTE(bill): we queue first so that the check runes whilst unused imports are found
 	// Meaning it can resolve the whole file still
-	queue_check_request(.Saved, corrected_uri.path, config)
+	sequence := queue_check_request(.Saved, corrected_uri.path, config)
 
 	document := document_get(save_params.textDocument.uri)
 	if document != nil && (!config.enable_compiler_semantics || !sync.atomic_load(&semantics_store.loaded)) {
 		check_unused_imports(document, config)
 	}
 
-	push_diagnostics(writer)
+	// Publishing now would look like the results of the check, which publishes the unused imports too once it finishes
+	if is_check_finished(sequence) {
+		push_diagnostics(writer)
+	}
 
 	return .None
 }

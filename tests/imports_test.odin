@@ -4,10 +4,25 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 import "src:common"
 import "src:server"
+
+@(private = "file")
+diagnostics_test_mutex: sync.Mutex
+
+// The diagnostics are shared by all threads, and the tests run in parallel
+@(deferred_none = diagnostics_test_unguard)
+diagnostics_test_guard :: proc() {
+	sync.mutex_lock(&diagnostics_test_mutex)
+}
+
+@(private = "file")
+diagnostics_test_unguard :: proc() {
+	sync.mutex_unlock(&diagnostics_test_mutex)
+}
 
 @(private = "file")
 setup_diagnostics :: proc() {
@@ -42,6 +57,7 @@ test_writer_capture :: proc(ctx: rawptr, data: []byte) -> (int, int) {
 
 @(test)
 unused_imports_on_change_preserves_previous_behavior :: proc(t: ^testing.T) {
+	diagnostics_test_guard()
 
 	config := common.Config {
 		enable_diagnostics              = true,

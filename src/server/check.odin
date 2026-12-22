@@ -69,6 +69,7 @@ Checker :: struct {
 	queue:                  [dynamic]Check_Request,
 	changed:                Maybe(Check_Request), // only the newest change matters, so it replaces the one before
 	sequence:               u64,
+	finished:               u64, // atomic: the sequence up to which requests were checked, stored before their results are published
 	stopped:                bool,
 }
 
@@ -86,7 +87,7 @@ Check_Overlay_File :: struct {
 @(private = "file")
 checker: Checker
 
-queue_check_request :: proc(mode: Check_Mode, path: string, config: ^common.Config) {
+queue_check_request :: proc(mode: Check_Mode, path: string, config: ^common.Config) -> (sequence: u64) {
 	if !config.enable_diagnostics {
 		return
 	}
@@ -129,6 +130,12 @@ queue_check_request :: proc(mode: Check_Mode, path: string, config: ^common.Conf
 	sync.mutex_unlock(&checker.mutex)
 
 	sync.cond_signal(&checker.cond)
+
+	return request.sequence
+}
+
+is_check_finished :: proc(sequence: u64) -> bool {
+	return sync.atomic_load(&checker.finished) >= sequence
 }
 
 @(private = "file")
@@ -183,6 +190,7 @@ Consumer :: struct {
 Check_Batch :: struct {
 	mode:     Check_Mode,
 	paths:    [dynamic]string,
+	saved:    [dynamic]string, // the uris of the saved files in `paths`
 	buffers:  []Check_Buffer,
 	sequence: u64, // Where the request `buffers` came from
 }
@@ -191,6 +199,12 @@ Check_Batch :: struct {
 add_to_check_batch :: proc(batch: ^Check_Batch, request: Check_Request) {
 	if request.path != "" {
 		append(&batch.paths, request.path)
+		if request.check_mode == .Saved {
+			uri := common.create_uri(request.path, context.temp_allocator).uri
+			if !slice.contains(batch.saved[:], uri) {
+				append(&batch.saved, uri)
+			}
+		}
 	}
 	if request.sequence > batch.sequence {
 		delete_check_buffers(batch.buffers)
@@ -209,6 +223,7 @@ run_check_consumer :: proc(c: Consumer) {
 	for {
 		batch := Check_Batch {
 			paths = make([dynamic]string, allocator = context.temp_allocator),
+			saved = make([dynamic]string, allocator = context.temp_allocator),
 		}
 
 		sync.mutex_lock(&checker.mutex)
@@ -243,13 +258,20 @@ run_check_consumer :: proc(c: Consumer) {
 		}
 		sync.mutex_unlock(&checker.mutex)
 
-		semantics := check(batch.mode, batch.paths[:], batch.buffers, &common.config)
+		semantics, completed := check(batch.mode, batch.paths[:], batch.buffers, &common.config)
 
 		// NOTE(bill): This is loaded first as it adds the hints for the untaken branches of `when` statements
+		loaded_semantics := false
 		if common.config.enable_compiler_semantics {
-			load_semantics(semantics, batch.buffers, batch.mode == .Workspace)
+			loaded_semantics = load_semantics(semantics, batch.buffers, batch.mode == .Workspace)
 		}
-		push_diagnostics(c.w)
+		sync.atomic_store(&checker.finished, batch.sequence)
+		push_diagnostics(c.w, batch.saved[:] if completed else nil)
+		if loaded_semantics {
+			// This publishes as well, so it must not get ahead of the results
+			sync.atomic_store(&semantics_store.refresh, true)
+			sync.sema_post(&requests_semaphore)
+		}
 		for path in batch.paths {
 			delete(path, checker.allocator)
 		}
@@ -352,7 +374,16 @@ CheckProcess :: struct {
 	buffer:   [dynamic]u8,
 }
 
-check :: proc(mode: Check_Mode, check_paths: []string, buffers: []Check_Buffer, config: ^common.Config) -> (semantics: []string) {
+// `completed` is false when a checker process failed, as having no errors from it does not mean that there are none
+check :: proc(
+	mode: Check_Mode,
+	check_paths: []string,
+	buffers: []Check_Buffer,
+	config: ^common.Config,
+) -> (
+	semantics: []string,
+	completed: bool,
+) {
 	write_overlay :: proc(o: ^Check_Overlay, buffers: []Check_Buffer) -> string {
 		dir := checker_dir()
 		if len(buffers) == 0 || dir == "" {
@@ -407,10 +438,8 @@ check :: proc(mode: Check_Mode, check_paths: []string, buffers: []Check_Buffer, 
 	paths := resolve_check_paths(mode, check_paths, config)
 
 	if len(paths) == 0 {
-		return
+		return nil, true
 	}
-
-	clear_diagnostics(.Check)
 
 	command := config.odin_command
 	if command == "" {
@@ -465,6 +494,7 @@ check :: proc(mode: Check_Mode, check_paths: []string, buffers: []Check_Buffer, 
 	errors   := make([dynamic]Json_Errors, 0, len(jobs), context.temp_allocator)
 	exported := make([dynamic]string, 0, len(jobs), context.temp_allocator)
 	lacks_workspace := false
+	succeeded := 0
 
 	next_index := 0
 	running_count := 0
@@ -559,7 +589,11 @@ check :: proc(mode: Check_Mode, check_paths: []string, buffers: []Check_Buffer, 
 					continue
 				}
 				append(&errors, json_errors)
+			} else if !state.success || state.exit_code != 0 {
+				log.errorf("`%s check` failed without any output: %v", command, state)
+				continue
 			}
+			succeeded += 1
 		}
 
 		if running_count > 0 || next_index < len(jobs) {
@@ -586,6 +620,7 @@ check :: proc(mode: Check_Mode, check_paths: []string, buffers: []Check_Buffer, 
 	}
 
 	diagnostics := make(map[DiagnosticKey]struct{}, context.temp_allocator)
+	results := make([dynamic]File_Diagnostic, context.temp_allocator)
 	for e in errors {
 		for error in e.errors {
 			if len(error.msgs) == 0 {
@@ -628,25 +663,31 @@ check :: proc(mode: Check_Mode, check_paths: []string, buffers: []Check_Buffer, 
 				diagnostic_severity = .Warning
 			}
 
-			add_diagnostics(
-				.Check,
-				uri.uri,
-				Diagnostic {
-					code = "checker",
-					severity = diagnostic_severity,
-					range = {
-						// odin will sometimes report errors on column 0, so we ensure we don't provide a negative column/line to the client
-						start = {character = max(error.pos.column - 1, 0), line = max(error.pos.line - 1, 0)},
-						end = {character = max(error.pos.end_column - 1, 0), line = max(error.pos.line - 1, 0)},
+			append(
+				&results,
+				File_Diagnostic {
+					uri = uri.uri,
+					diagnostic = {
+						code = "checker",
+						severity = diagnostic_severity,
+						range = {
+							// odin will sometimes report errors on column 0, so we ensure we don't provide a negative column/line to the client
+							start = {character = max(error.pos.column - 1, 0), line = max(error.pos.line - 1, 0)},
+							end = {character = max(error.pos.end_column - 1, 0), line = max(error.pos.line - 1, 0)},
+						},
+						message = message,
 					},
-					message = message,
 				},
 			)
 		}
 
 	}
 
-	return exported[:]
+	if succeeded > 0 {
+		replace_diagnostics(.Check, results[:])
+	}
+
+	return exported[:], succeeded == len(jobs)
 }
 
 

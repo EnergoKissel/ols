@@ -1,7 +1,9 @@
 package server
 
 import "src:common"
+import "core:hash"
 import "core:log"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -17,6 +19,16 @@ DiagnosticType :: enum {
 
 diagnostics: [DiagnosticType]map[string][dynamic]Diagnostic
 diagnostic_mutex: sync.Mutex
+
+// The hash of what the client was last sent for each uri, without the ones that were last sent empty
+published_diagnostics: map[string]u64
+// Held while sending as well, so that an older state cannot be sent after a newer one
+publish_mutex: sync.Mutex
+
+File_Diagnostic :: struct {
+	uri:        string,
+	diagnostic: Diagnostic,
+}
 
 @(private = "file")
 remove_diagnostics_locked :: proc(type: DiagnosticType, uri: string) {
@@ -46,14 +58,19 @@ remove_diagnostics_locked :: proc(type: DiagnosticType, uri: string) {
 }
 
 add_diagnostics :: proc(type: DiagnosticType, uri: string, diagnostic: Diagnostic) {
+	sync.lock(&diagnostic_mutex)
+	defer sync.unlock(&diagnostic_mutex)
+
+	add_diagnostics_locked(type, uri, diagnostic)
+}
+
+@(private = "file")
+add_diagnostics_locked :: proc(type: DiagnosticType, uri: string, diagnostic: Diagnostic) {
 	spall.trace(#procedure, uri)
 
 	if !common.config.enable_diagnostics {
 		return
 	}
-
-	sync.lock(&diagnostic_mutex)
-	defer sync.unlock(&diagnostic_mutex)
 
 	diagnostic_type := &diagnostics[type]
 
@@ -91,6 +108,21 @@ clear_diagnostics :: proc(type: DiagnosticType) {
 	sync.lock(&diagnostic_mutex)
 	defer sync.unlock(&diagnostic_mutex)
 
+	clear_diagnostics_locked(type)
+}
+
+replace_diagnostics :: proc(type: DiagnosticType, results: []File_Diagnostic) {
+	sync.lock(&diagnostic_mutex)
+	defer sync.unlock(&diagnostic_mutex)
+
+	clear_diagnostics_locked(type)
+	for result in results {
+		add_diagnostics_locked(type, result.uri, result.diagnostic)
+	}
+}
+
+@(private = "file")
+clear_diagnostics_locked :: proc(type: DiagnosticType) {
 	diagnostic_type := &diagnostics[type]
 
 	if diagnostic_type == nil {
@@ -138,24 +170,72 @@ get_merged_diagnostics :: proc() -> map[string][dynamic]Diagnostic {
 	return merged_diagnostics
 }
 
-push_diagnostics :: proc(writer: ^Writer) {
+// Publishes the files whose diagnostics changed, and then the `completed` ones even if they did not.
+// Clients rely on the latter to tell that a check has finished, and on it being the last to arrive.
+push_diagnostics :: proc(writer: ^Writer, completed: []string = nil) {
+	if writer == nil {
+		return
+	}
+
+	sync.guard(&publish_mutex)
+
 	merged_diagnostics := get_merged_diagnostics()
 
-	for k, v in merged_diagnostics {
-		params := NotificationPublishDiagnosticsParams {
-			uri         = k,
-			diagnostics = v[:],
+	for uri, list in merged_diagnostics {
+		if slice.contains(completed, uri) {
+			continue
 		}
-
-		notification := Notification {
-			jsonrpc = "2.0",
-			method  = "textDocument/publishDiagnostics",
-			params  = params,
-		}
-
-		if writer != nil {
-			send_notification(notification, writer)
+		published, is_published := published_diagnostics[uri]
+		changed := is_published if len(list) == 0 else published != hash_diagnostics(list[:])
+		if changed {
+			publish_diagnostics(writer, uri, list[:])
 		}
 	}
 
+	for uri in completed {
+		publish_diagnostics(writer, uri, merged_diagnostics[uri][:])
+	}
+}
+
+// For a client that may have dropped what it was sent, such as when it closed the file
+forget_published_diagnostics :: proc(uri: string) {
+	sync.guard(&publish_mutex)
+
+	if published, ok := &published_diagnostics[uri]; ok {
+		published^ = 0
+	}
+}
+
+@(private = "file")
+publish_diagnostics :: proc(writer: ^Writer, uri: string, list: []Diagnostic) {
+	if len(list) == 0 {
+		if uri in published_diagnostics {
+			key, _ := delete_key(&published_diagnostics, uri)
+			delete(key)
+		}
+	} else if published, ok := &published_diagnostics[uri]; ok {
+		published^ = hash_diagnostics(list)
+	} else {
+		published_diagnostics[strings.clone(uri)] = hash_diagnostics(list)
+	}
+
+	notification := Notification {
+		jsonrpc = "2.0",
+		method  = "textDocument/publishDiagnostics",
+		params  = NotificationPublishDiagnosticsParams{uri = uri, diagnostics = list},
+	}
+	send_notification(notification, writer)
+}
+
+@(private = "file")
+hash_diagnostics :: proc(list: []Diagnostic) -> u64 {
+	h := u64(len(list))
+	for &diagnostic in list {
+		h = hash.fnv64a(mem.ptr_to_bytes(&diagnostic.range), h)
+		h = hash.fnv64a(mem.ptr_to_bytes(&diagnostic.severity), h)
+		h = hash.fnv64a(transmute([]u8)diagnostic.code, h)
+		h = hash.fnv64a(transmute([]u8)diagnostic.message, h)
+		h = hash.fnv64a(slice.to_bytes(diagnostic.tags), h)
+	}
+	return h
 }

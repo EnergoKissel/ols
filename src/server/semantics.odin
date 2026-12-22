@@ -83,7 +83,7 @@ semantics_key :: proc(path: string, allocator := context.temp_allocator) -> stri
 	}
 }
 
-load_semantics :: proc(paths: []string, buffers: []Check_Buffer, workspace: bool) {
+load_semantics :: proc(paths: []string, buffers: []Check_Buffer, workspace: bool) -> (any_loaded: bool) {
 	destroy_semantics_export :: proc(export: ^Semantics_Export) {
 		virtual.arena_destroy(&export.arena)
 		free(export, runtime.heap_allocator())
@@ -253,9 +253,8 @@ load_semantics :: proc(paths: []string, buffers: []Check_Buffer, workspace: bool
 
 	if loaded > 0 {
 		sync.atomic_store(&semantics_store.loaded, true)
-		sync.atomic_store(&semantics_store.refresh, true)
-		sync.sema_post(&requests_semaphore)
 	}
+	return loaded > 0
 }
 
 semantics_refresh :: proc(config: ^common.Config, writer: ^Writer) {
