@@ -104,9 +104,12 @@ end :: proc() {
 main :: proc() {
 	spall.thread("main")
 
-	if len(os.args) > 1 && os.args[1] == "version" {
-		fmt.println("ols version", VERSION)
-		os.exit(0)
+	if len(os.args) > 1 {
+		switch os.args[1] {
+		case "version", "-version", "--version":
+			fmt.println("ols version", VERSION)
+			os.exit(0)
+		}
 	}
 	reader := server.make_reader(os_read, cast(rawptr)os.stdin)
 	writer := server.make_writer(os_write, cast(rawptr)os.stdout)
